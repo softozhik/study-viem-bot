@@ -25,56 +25,94 @@ const client = createPublicClient({
 });
 
 async function main() {
-  // Здесь вызываем client.readContract(...) и client.getLogs(...)
-  const name = await client.readContract({
-    abi: studyTokenAbi,
-    address: STUDY_TOKEN_ADDRESS,
-    functionName: "name",
+  const [name, symbol, decimals, totalSupply, balance] = await client.multicall(
+    {
+      allowFailure: false,
+      contracts: [
+        {
+          address: STUDY_TOKEN_ADDRESS,
+          abi: studyTokenAbi,
+          functionName: "name",
+        },
+        {
+          address: STUDY_TOKEN_ADDRESS,
+          abi: studyTokenAbi,
+          functionName: "symbol",
+        },
+        {
+          address: STUDY_TOKEN_ADDRESS,
+          abi: studyTokenAbi,
+          functionName: "decimals",
+        },
+        {
+          address: STUDY_TOKEN_ADDRESS,
+          abi: studyTokenAbi,
+          functionName: "totalSupply",
+        },
+        {
+          address: STUDY_TOKEN_ADDRESS,
+          abi: studyTokenAbi,
+          functionName: "balanceOf",
+          args: [MY_WALLET],
+        },
+      ],
+    },
+  );
+
+  console.log(`\nИнформация о токене StudyToken (${STUDY_TOKEN_ADDRESS}):`);
+  console.log(`- Название: ${name}`);
+  console.log(`- Символ: ${symbol}`);
+  console.log(`- Десятичные разряды: ${decimals}`);
+  console.log(
+    `- Общий выпуск: ${formatUnits(totalSupply, decimals)} ${symbol}`,
+  );
+  console.log(
+    `- Баланс кошелька ${MY_WALLET}: ${formatUnits(balance, decimals)} ${symbol}`,
+  );
+
+  console.log(
+    "Слушаю новые переводы StudyToken в реальном времени (Ctrl+C для выхода)...",
+  );
+
+  let lastBlock = await client.getBlockNumber();
+  let isChecking = false; // защита от наложения запросов, если RPC задумается
+
+  console.log(
+    `\n\nСлушаю новые переводы ${symbol} (Ctrl+C для выхода)...`,
+  );
+
+  client.watchBlocks({
+    pollingInterval: 6_000,
+    onBlock: async (block) => {
+      if (block.number === null || block.number <= lastBlock || isChecking) {
+        return;
+      }
+
+      isChecking = true;
+      try {
+        const logs = await getLogsInChunks(lastBlock + 1n, block.number);
+        for (const log of logs) {
+          console.log(
+            `[LIVE Блок ${log.blockNumber}] ${log.args.from} -> ${log.args.to}: ${formatUnits(
+              log.args.value ?? 0n,
+              decimals,
+            )} ${symbol} (tx: ${log.transactionHash})`,
+          );
+        }
+        lastBlock = block.number;
+      } finally {
+        isChecking = false;
+      }
+    },
+    onError: (error) => {
+      console.error("Ошибка мониторинга:", error.message);
+    },
   });
-  console.log("Token Name:", name);
-
-  const symbol = await client.readContract({
-    abi: studyTokenAbi,
-    address: STUDY_TOKEN_ADDRESS,
-    functionName: "symbol",
-  });
-  console.log("Token Symbol:", symbol);
-
-  const decimals = await client.readContract({
-    abi: studyTokenAbi,
-    address: STUDY_TOKEN_ADDRESS,
-    functionName: "decimals",
-  });
-  console.log("Token Decimals:", decimals);
-
-  const totalSupply = await client.readContract({
-    abi: studyTokenAbi,
-    address: STUDY_TOKEN_ADDRESS,
-    functionName: "totalSupply",
-  });
-  console.log("Total Supply:", formatUnits(totalSupply, decimals));
-
-  const balance = await client.readContract({
-    abi: studyTokenAbi,
-    address: STUDY_TOKEN_ADDRESS,
-    functionName: "balanceOf",
-    args: [MY_WALLET],
-  });
-  console.log("My Wallet Balance:", formatUnits(balance, decimals));
-
-  const logs = await getLogsInChunks(11929714n, 11978717n); // подставьте ваши точные блоки
-
-  for (const log of logs) {
-    console.log(
-      `[Блок ${log.blockNumber}] ${log.args.from} -> ${log.args.to}: ${formatUnits(log.args.value ?? 0n, decimals)} ${symbol} (tx: ${log.transactionHash})`,
-    );
-  }
 }
-
 main().catch(console.error);
 
 const transferEvent = parseAbiItem(
-  "event Transfer(address indexed from, address indexed to, uint256 value)"
+  "event Transfer(address indexed from, address indexed to, uint256 value)",
 );
 
 // Небольшая пауза (как Thread.sleep в Java), чтобы бесплатный RPC не забанил за частые запросы (HTTP 429)
@@ -85,9 +123,10 @@ async function getLogsInChunks(fromBlock: bigint, toBlock: bigint) {
   const allLogs = [];
 
   for (let start = fromBlock; start <= toBlock; start += CHUNK_SIZE) {
-    const end = start + CHUNK_SIZE - 1n > toBlock ? toBlock : start + CHUNK_SIZE - 1n;
+    const end =
+      start + CHUNK_SIZE - 1n > toBlock ? toBlock : start + CHUNK_SIZE - 1n;
 
-    console.log(`Сканирую блоки ${start}..${end}...`);
+    // console.log(`Сканирую блоки ${start}..${end}...`);
     const chunk = await client.getLogs({
       address: STUDY_TOKEN_ADDRESS,
       event: transferEvent,
