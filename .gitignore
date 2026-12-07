@@ -5,5 +5,4 @@ dist/
 !.env.example
 .vscode/*
 !.vscode/launch.json
-storage.ts
 data/

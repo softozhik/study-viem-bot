@@ -57,7 +57,7 @@ const transferEvent = parseAbiItem(
   "event Transfer(address indexed from, address indexed to, uint256 value)",
 );
 
-// Небольшая пауза (как Thread.sleep в Java), чтобы бесплатный RPC не забанил за частые запросы (HTTP 429)
+// Add a small pause (like Thread.sleep in Java) so frequent requests do not trigger HTTP 429 from the free RPC
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export async function getLogsInChunks(fromBlock: bigint, toBlock: bigint) {
@@ -68,7 +68,6 @@ export async function getLogsInChunks(fromBlock: bigint, toBlock: bigint) {
     const end =
       start + CHUNK_SIZE - 1n > toBlock ? toBlock : start + CHUNK_SIZE - 1n;
 
-    // console.log(`Сканирую блоки ${start}..${end}...`);
     const chunk = await publicClient.getLogs({
       address: config.studyTokenAddress,
       event: transferEvent,
@@ -77,7 +76,7 @@ export async function getLogsInChunks(fromBlock: bigint, toBlock: bigint) {
     });
 
     allLogs.push(...chunk);
-    await sleep(120); // 120 мс паузы между запросами
+    await sleep(120); // 120 ms pause between requests
   }
 
   return allLogs;

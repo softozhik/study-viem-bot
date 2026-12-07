@@ -1,13 +1,9 @@
 import "dotenv/config";
 import { type Address } from "viem";
 
-const BOT_TOKEN = process.env.BOT_TOKEN;
-if (!BOT_TOKEN) {
-  throw new Error("Не задан BOT_TOKEN в файле .env");
-}
-
 export const config = {
-  botToken: BOT_TOKEN,
+  botToken: process.env.BOT_TOKEN ?? "",
+  devPrivateKey: process.env.DEV_PRIVATE_KEY ?? "",
   rpcUrl: process.env.RPC_URL || undefined,
   studyTokenAddress: "0x209D6d1050D5F400dC020fCeed1E72741015da66" as Address,
   vaultAddress: "0x4Ede20c6cbeb9Ea5751a3346849559A27d574da2" as Address,

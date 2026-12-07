@@ -18,29 +18,34 @@ import {
 const bot = new Bot(config.botToken);
 
 async function main() {
+  if (!config.botToken) {
+    throw new Error("Missing BOT_TOKEN in .env");
+  }
+  const bot = new Bot(config.botToken);
+
   const metadata = await getTokenMetadata();
 
-  // Команда /start — заодно подсказывает ваш Chat ID для .env
+  // /start command — also displays your Chat ID for the .env file
   await bot.api.setMyCommands([
-    { command: "start", description: "Запуск и список команд" },
-    { command: "balance", description: "Баланс токена (опционально адрес)" },
-    { command: "watch", description: "Подписаться на переводы адреса" },
-    { command: "unwatch", description: "Отписаться от адреса" },
-    { command: "list", description: "Мои отслеживаемые адреса" },
+    { command: "start", description: "Start bot and list commands" },
+    { command: "balance", description: "Token balance (optional address)" },
+    { command: "watch", description: "Watch an address for transfers" },
+    { command: "unwatch", description: "Stop watching an address" },
+    { command: "list", description: "My watched addresses" },
   ]);
 
   bot.command("start", async (ctx) => {
     await ctx.reply(
-      `Привет! Я бот мониторинга StudyToken (Sepolia).\n` +
-        `Ваш Chat ID: ${ctx.chat.id}\n\n` +
-        `Команды:\n/balance — текущий баланс и данные токена\n` +
-        `/watch <адрес> — добавить адрес в watchlist\n` +
-        `/unwatch <адрес> — удалить адрес из watchlist\n` +
-        `/list — показать текущий watchlist`,
+      `Hello! I am the StudyToken (Sepolia) monitoring bot.\n` +
+        `Your Chat ID: ${ctx.chat.id}\n\n` +
+        `Commands:\n/balance — current balance and token data\n` +
+        `/watch <address> — add an address to the watchlist\n` +
+        `/unwatch <address> — remove an address from the watchlist\n` +
+        `/list — show the current watchlist`,
     );
   });
 
-  // Команда /balance — читает актуальные данные из Sepolia
+  // /balance command — reads current data from Sepolia
   bot.command("balance", async (ctx) => {
     const input = ctx.match.trim();
     let targetWallet: Address = config.defaultWallet;
@@ -48,7 +53,7 @@ async function main() {
     if (input.length > 0) {
       if (!isAddress(input)) {
         await ctx.reply(
-          "Некорректный адрес. Пример:\n/balance " + config.defaultWallet,
+          "Invalid address. Example:\n/balance " + config.defaultWallet,
         );
         return;
       }
@@ -65,11 +70,11 @@ async function main() {
   bot.callbackQuery(/^bal:(.+)$/, async (ctx) => {
     const rawAddress = ctx.match[1];
     if (!rawAddress || !isAddress(rawAddress)) {
-      await ctx.answerCallbackQuery({ text: "Некорректный адрес" });
+      await ctx.answerCallbackQuery({ text: "Invalid address" });
       return;
     }
 
-    await ctx.answerCallbackQuery({ text: "Обновляю..." });
+    await ctx.answerCallbackQuery({ text: "Refreshing..." });
     const { text, keyboard } = await buildBalanceMessage(
       getAddress(rawAddress),
       metadata,
@@ -77,12 +82,12 @@ async function main() {
     await ctx.editMessageText(text, { reply_markup: keyboard });
   });
 
-  // Команда /watch — добавляет адрес в watchlist
+  // /watch command — adds an address to the watchlist
   bot.command("watch", async (ctx) => {
     const input = ctx.match.trim();
     if (!input || !isAddress(input)) {
       await ctx.reply(
-        "Некорректный адрес. Пример:\n/watch " + config.defaultWallet,
+        "Invalid address. Example:\n/watch " + config.defaultWallet,
       );
       return;
     }
@@ -90,18 +95,18 @@ async function main() {
     const address = getAddress(input);
     const added = await addWatchAddress(ctx.chat.id.toString(), address);
     if (added) {
-      await ctx.reply(`Адрес ${address} добавлен в watchlist.`);
+      await ctx.reply(`Address ${address} added to the watchlist.`);
     } else {
-      await ctx.reply(`Адрес ${address} уже отслеживается.`);
+      await ctx.reply(`Address ${address} is already being watched.`);
     }
   });
 
-  // Команда /unwatch — удаляет адрес из watchlist
+  // /unwatch command — removes an address from the watchlist
   bot.command("unwatch", async (ctx) => {
     const input = ctx.match.trim();
     if (!input || !isAddress(input)) {
       await ctx.reply(
-        "Некорректный адрес. Пример:\n/unwatch " + config.defaultWallet,
+        "Invalid address. Example:\n/unwatch " + config.defaultWallet,
       );
       return;
     }
@@ -109,29 +114,29 @@ async function main() {
     const address = getAddress(input);
     const removed = await removeWatchAddress(ctx.chat.id.toString(), address);
     if (removed) {
-      await ctx.reply(`Адрес ${address} удалён из watchlist.`);
+      await ctx.reply(`Address ${address} removed from the watchlist.`);
     } else {
-      await ctx.reply(`Адрес ${address} не найден в watchlist.`);
+      await ctx.reply(`Address ${address} was not found in the watchlist.`);
     }
   });
 
-  // Команда /list — показывает текущий watchlist
+  // /list command — shows the current watchlist
   bot.command("list", async (ctx) => {
     const addresses = await getWatchAddresses(ctx.chat.id.toString());
     if (addresses.length === 0) {
-      await ctx.reply("Ваш watchlist пуст.");
+      await ctx.reply("Your watchlist is empty.");
     } else {
-      await ctx.reply("Ваш watchlist:\n" + addresses.join("\n"));
+      await ctx.reply("Your watchlist:\n" + addresses.join("\n"));
     }
   });
 
-  // Инициализация мониторинга блоков
+  // Initialize block monitoring
   let lastBlock = await publicClient.getBlockNumber();
   let isChecking = false;
 
-  console.log(`Старт мониторинга с блока ${lastBlock}...`);
+  console.log(`Starting monitoring from block ${lastBlock}...`);
 
-  // Запускаем слушатель блокчейна ДО bot.start()
+  // Start the blockchain listener before bot.start()
   const unwatch = publicClient.watchBlocks({
     pollingInterval: config.pollingIntervalMs,
     onBlock: async (block) => {
@@ -148,11 +153,11 @@ async function main() {
           for (const log of logs) {
             const amount = formatUnits(log.args.value ?? 0n, metadata.decimals);
             const text =
-              `Новый перевод ${metadata.symbol}!\n` +
-              `Блок: ${log.blockNumber}\n` +
-              `От: ${log.args.from}\n` +
-              `Кому: ${log.args.to}\n` +
-              `Сумма: ${amount} ${metadata.symbol}\n` +
+              `New ${metadata.symbol} transfer!\n` +
+              `Block: ${log.blockNumber}\n` +
+              `From: ${log.args.from}\n` +
+              `To: ${log.args.to}\n` +
+              `Amount: ${amount} ${metadata.symbol}\n` +
               `https://sepolia.etherscan.io/tx/${log.transactionHash}`;
 
             console.log(text);
@@ -171,7 +176,7 @@ async function main() {
                   await bot.api.sendMessage(chatId, text);
                 } catch (err) {
                   console.error(
-                    `Не удалось отправить уведомление в чат ${chatId}:`,
+                    `Failed to send notification to chat ${chatId}:`,
                     err,
                   );
                 }
@@ -185,16 +190,16 @@ async function main() {
       }
     },
     onError: (error) => {
-      console.error("Ошибка мониторинга:", error.message);
+      console.error("Monitoring error:", error.message);
     },
   });
 
   bot.catch((err) => {
-    console.error("Ошибка Telegram-бота:", err.message);
+    console.error("Telegram bot error:", err.message);
   });
 
   const shutdown = async () => {
-    console.log("\nОстанавливаю бота...");
+    console.log("\nStopping bot...");
     unwatch();
     await bot.stop();
     process.exit(0);
@@ -202,29 +207,29 @@ async function main() {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
-  // В самом конце запускаем Telegram-бота
+  // Start the Telegram bot last
   await bot.start({
     onStart: (botInfo) => {
-      console.log(`Telegram-бот @${botInfo.username} запущен!`);
+      console.log(`Telegram bot @${botInfo.username} is running!`);
     },
   });
 }
 
 async function buildBalanceMessage(wallet: Address, metadata: TokenMetadata) {
   const balance = await getWalletTokenBalance(wallet);
-  const time = new Date().toLocaleTimeString("ru-RU");
+  const time = new Date().toLocaleTimeString("en-GB");
 
   const text =
-    `Токен: ${metadata.name} (${metadata.symbol})\n` +
-    `Общий выпуск: ${formatUnits(metadata.totalSupply, metadata.decimals)} ${metadata.symbol}\n` +
-    `Кошелёк: ${wallet}\n` +
-    `Баланс: ${formatUnits(balance, metadata.decimals)} ${metadata.symbol}\n\n` +
-    `Обновлено: ${time}`;
+    `Token: ${metadata.name} (${metadata.symbol})\n` +
+    `Total supply: ${formatUnits(metadata.totalSupply, metadata.decimals)} ${metadata.symbol}\n` +
+    `Wallet: ${wallet}\n` +
+    `Balance: ${formatUnits(balance, metadata.decimals)} ${metadata.symbol}\n\n` +
+    `Updated: ${time}`;
 
   const keyboard = new InlineKeyboard()
-    .text("🔄 Обновить", `bal:${wallet}`)
+    .text("🔄 Refresh", `bal:${wallet}`)
     .url(
-      "📊 Ссылка на Etherscan",
+      "📊 View on Etherscan",
       `https://sepolia.etherscan.io/address/${wallet}`,
     );
   return { text, keyboard };
