@@ -1,49 +1,34 @@
-import "dotenv/config";
 import { Bot, InlineKeyboard } from "grammy";
+import { formatUnits, getAddress, isAddress, type Address } from "viem";
 import {
-  createPublicClient,
-  http,
-  parseAbi,
-  parseAbiItem,
-  formatUnits,
-  type Address,
-  isAddress,
-  getAddress,
-} from "viem";
-import { sepolia } from "viem/chains";
+  getLogsInChunks,
+  getTokenMetadata,
+  getWalletTokenBalance,
+  publicClient,
+  type TokenMetadata,
+} from "./chain.js";
+import { config } from "./config.js";
 import {
-  loadWatchlist,
   addWatchAddress,
   getWatchAddresses,
+  loadWatchlist,
   removeWatchAddress,
 } from "./storage.js";
 
-const STUDY_TOKEN_ADDRESS = "0x209D6d1050D5F400dC020fCeed1E72741015da66";
-// const STUDY_TOKEN_ADDRESS = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"; // адрес тестового Sepolia USDC
-const MY_WALLET = "0x83cc7D1712E17bF5E8Ee4b6E1ac21C83e22bAFC9";
-
-const studyTokenAbi = parseAbi([
-  "function name() view returns (string)",
-  "function symbol() view returns (string)",
-  "function decimals() view returns (uint8)",
-  "function totalSupply() view returns (uint256)",
-  "function balanceOf(address owner) view returns (uint256)",
-  "event Transfer(address indexed from, address indexed to, uint256 value)",
-]);
-
-const client = createPublicClient({
-  chain: sepolia,
-  transport: http(), // использует встроенный публичный RPC для Sepolia
-});
-
-const BOT_TOKEN = process.env.BOT_TOKEN;
-if (!BOT_TOKEN) {
-  throw new Error("Не задан BOT_TOKEN в файле .env");
-}
-const bot = new Bot(BOT_TOKEN);
+const bot = new Bot(config.botToken);
 
 async function main() {
+  const metadata = await getTokenMetadata();
+
   // Команда /start — заодно подсказывает ваш Chat ID для .env
+  await bot.api.setMyCommands([
+    { command: "start", description: "Запуск и список команд" },
+    { command: "balance", description: "Баланс токена (опционально адрес)" },
+    { command: "watch", description: "Подписаться на переводы адреса" },
+    { command: "unwatch", description: "Отписаться от адреса" },
+    { command: "list", description: "Мои отслеживаемые адреса" },
+  ]);
+
   bot.command("start", async (ctx) => {
     await ctx.reply(
       `Привет! Я бот мониторинга StudyToken (Sepolia).\n` +
@@ -58,19 +43,22 @@ async function main() {
   // Команда /balance — читает актуальные данные из Sepolia
   bot.command("balance", async (ctx) => {
     const input = ctx.match.trim();
-    let targetWallet: Address = MY_WALLET;
+    let targetWallet: Address = config.defaultWallet;
 
     if (input.length > 0) {
       if (!isAddress(input)) {
         await ctx.reply(
-          "Некорректный адрес. Пример:\n/balance 0x83cc7D1712E17bF5E8Ee4b6E1ac21C83e22bAFC9",
+          "Некорректный адрес. Пример:\n/balance " + config.defaultWallet,
         );
         return;
       }
       targetWallet = getAddress(input);
     }
 
-    const { text, keyboard } = await buildBalanceMessage(targetWallet);
+    const { text, keyboard } = await buildBalanceMessage(
+      targetWallet,
+      metadata,
+    );
     await ctx.reply(text, { reply_markup: keyboard });
   });
 
@@ -84,6 +72,7 @@ async function main() {
     await ctx.answerCallbackQuery({ text: "Обновляю..." });
     const { text, keyboard } = await buildBalanceMessage(
       getAddress(rawAddress),
+      metadata,
     );
     await ctx.editMessageText(text, { reply_markup: keyboard });
   });
@@ -93,7 +82,7 @@ async function main() {
     const input = ctx.match.trim();
     if (!input || !isAddress(input)) {
       await ctx.reply(
-        "Некорректный адрес. Пример:\n/watch 0x83cc7D1712E17bF5E8Ee4b6E1ac21C83e22bAFC9",
+        "Некорректный адрес. Пример:\n/watch " + config.defaultWallet,
       );
       return;
     }
@@ -112,7 +101,7 @@ async function main() {
     const input = ctx.match.trim();
     if (!input || !isAddress(input)) {
       await ctx.reply(
-        "Некорректный адрес. Пример:\n/unwatch 0x83cc7D1712E17bF5E8Ee4b6E1ac21C83e22bAFC9",
+        "Некорректный адрес. Пример:\n/unwatch " + config.defaultWallet,
       );
       return;
     }
@@ -136,16 +125,15 @@ async function main() {
     }
   });
 
-  // Получаем метаданные для форматирования фоновых логов
-  const { symbol, decimals } = await getStudyTokenStats(MY_WALLET);
-  let lastBlock = await client.getBlockNumber();
+  // Инициализация мониторинга блоков
+  let lastBlock = await publicClient.getBlockNumber();
   let isChecking = false;
 
   console.log(`Старт мониторинга с блока ${lastBlock}...`);
 
   // Запускаем слушатель блокчейна ДО bot.start()
-  client.watchBlocks({
-    pollingInterval: 12_000,
+  const unwatch = publicClient.watchBlocks({
+    pollingInterval: config.pollingIntervalMs,
     onBlock: async (block) => {
       if (block.number === null || block.number <= lastBlock || isChecking) {
         return;
@@ -158,13 +146,13 @@ async function main() {
           const store = await loadWatchlist();
 
           for (const log of logs) {
-            const amount = formatUnits(log.args.value ?? 0n, decimals);
+            const amount = formatUnits(log.args.value ?? 0n, metadata.decimals);
             const text =
-              `Новый перевод ${symbol}!\n` +
+              `Новый перевод ${metadata.symbol}!\n` +
               `Блок: ${log.blockNumber}\n` +
               `От: ${log.args.from}\n` +
               `Кому: ${log.args.to}\n` +
-              `Сумма: ${amount} ${symbol}\n` +
+              `Сумма: ${amount} ${metadata.symbol}\n` +
               `https://sepolia.etherscan.io/tx/${log.transactionHash}`;
 
             console.log(text);
@@ -205,6 +193,15 @@ async function main() {
     console.error("Ошибка Telegram-бота:", err.message);
   });
 
+  const shutdown = async () => {
+    console.log("\nОстанавливаю бота...");
+    unwatch();
+    await bot.stop();
+    process.exit(0);
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+
   // В самом конце запускаем Telegram-бота
   await bot.start({
     onStart: (botInfo) => {
@@ -213,89 +210,22 @@ async function main() {
   });
 }
 
-const transferEvent = parseAbiItem(
-  "event Transfer(address indexed from, address indexed to, uint256 value)",
-);
-
-// Небольшая пауза (как Thread.sleep в Java), чтобы бесплатный RPC не забанил за частые запросы (HTTP 429)
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function getLogsInChunks(fromBlock: bigint, toBlock: bigint) {
-  const CHUNK_SIZE = 900n;
-  const allLogs = [];
-
-  for (let start = fromBlock; start <= toBlock; start += CHUNK_SIZE) {
-    const end =
-      start + CHUNK_SIZE - 1n > toBlock ? toBlock : start + CHUNK_SIZE - 1n;
-
-    // console.log(`Сканирую блоки ${start}..${end}...`);
-    const chunk = await client.getLogs({
-      address: STUDY_TOKEN_ADDRESS,
-      event: transferEvent,
-      fromBlock: start,
-      toBlock: end,
-    });
-
-    allLogs.push(...chunk);
-    await sleep(120); // 120 мс паузы между запросами
-  }
-
-  return allLogs;
-}
-
-async function getStudyTokenStats(wallet: Address) {
-  const [name, symbol, decimals, totalSupply, balance] = await client.multicall(
-    {
-      allowFailure: false,
-      contracts: [
-        {
-          address: STUDY_TOKEN_ADDRESS,
-          abi: studyTokenAbi,
-          functionName: "name",
-        },
-        {
-          address: STUDY_TOKEN_ADDRESS,
-          abi: studyTokenAbi,
-          functionName: "symbol",
-        },
-        {
-          address: STUDY_TOKEN_ADDRESS,
-          abi: studyTokenAbi,
-          functionName: "decimals",
-        },
-        {
-          address: STUDY_TOKEN_ADDRESS,
-          abi: studyTokenAbi,
-          functionName: "totalSupply",
-        },
-        {
-          address: STUDY_TOKEN_ADDRESS,
-          abi: studyTokenAbi,
-          functionName: "balanceOf",
-          args: [wallet],
-        },
-      ],
-    },
-  );
-
-  return { name, symbol, decimals, totalSupply, balance };
-}
-
-async function buildBalanceMessage(wallet: Address) {
-  const stats = await getStudyTokenStats(wallet);
+async function buildBalanceMessage(wallet: Address, metadata: TokenMetadata) {
+  const balance = await getWalletTokenBalance(wallet);
   const time = new Date().toLocaleTimeString("ru-RU");
 
   const text =
-    `Токен: ${stats.name} (${stats.symbol})\n` +
-    `Общий выпуск: ${formatUnits(stats.totalSupply, stats.decimals)} ${stats.symbol}\n` +
+    `Токен: ${metadata.name} (${metadata.symbol})\n` +
+    `Общий выпуск: ${formatUnits(metadata.totalSupply, metadata.decimals)} ${metadata.symbol}\n` +
     `Кошелёк: ${wallet}\n` +
-    `Баланс: ${formatUnits(stats.balance, stats.decimals)} ${stats.symbol}\n\n` +
+    `Баланс: ${formatUnits(balance, metadata.decimals)} ${metadata.symbol}\n\n` +
     `Обновлено: ${time}`;
 
   const keyboard = new InlineKeyboard()
     .text("🔄 Обновить", `bal:${wallet}`)
     .url(
-      "📊 Ссылка на Etherscan", `https://sepolia.etherscan.io/address/${wallet}`,
+      "📊 Ссылка на Etherscan",
+      `https://sepolia.etherscan.io/address/${wallet}`,
     );
   return { text, keyboard };
 }
